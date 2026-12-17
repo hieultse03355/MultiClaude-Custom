@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { formatModelName } from '../context-category-meta'
+import {
+  ANTIGRAVITY_CONTEXT_LIMIT,
+  CONTEXT_LIMIT,
+  formatModelName,
+  getContextLimit,
+  getContextUsagePct
+} from '../context-category-meta'
 
 describe('formatModelName', () => {
   it('shortens Claude model ids', () => {
@@ -17,5 +23,15 @@ describe('formatModelName', () => {
 
   it('returns unrecognised ids unchanged', () => {
     expect(formatModelName('<synthetic>')).toBe('<synthetic>')
+  })
+})
+
+describe('getContextLimit & getContextUsagePct', () => {
+  it('uses 512k limit for Antigravity / Gemini models and 1M for Claude', () => {
+    expect(getContextLimit('antigravity')).toBe(ANTIGRAVITY_CONTEXT_LIMIT)
+    expect(getContextLimit(undefined, 'gemini-4-neon')).toBe(ANTIGRAVITY_CONTEXT_LIMIT)
+    expect(getContextLimit('claude', 'claude-opus-5-5')).toBe(CONTEXT_LIMIT)
+    expect(getContextUsagePct(256_000, ANTIGRAVITY_CONTEXT_LIMIT)).toBe(50)
+    expect(getContextUsagePct(256_000, CONTEXT_LIMIT)).toBe(26)
   })
 })

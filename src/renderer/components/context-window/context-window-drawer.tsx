@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { SlidePanel } from '../slide-panel'
 import { useAppStore, useContextWindowStore, useSettingsStore } from '../../stores'
 import { useContextSnapshot } from '../../hooks/use-context-snapshot'
-import { CATEGORY_META, getContextUsedTokens } from './context-category-meta'
+import { CATEGORY_META, getContextLimit, getContextUsedTokens } from './context-category-meta'
 import { ContextCategoryRow } from './context-category-row'
 import { ContextWindowHeader } from './context-window-header'
 import { PaneSwitcherHeader } from './pane-switcher-header'
@@ -20,13 +20,15 @@ export function ContextWindowDrawer() {
   const setOpen = useContextWindowStore((s) => s.setOpen)
   const advancedEnabled = useSettingsStore((s) => s.settings.enableContextWindowAdvanced ?? false)
 
-  const activeSessionId = useAppStore((s) => {
-    const t = s.terminals.find((x) => x.id === s.activeTerminalId)
-    return t?.claudeSessionId ?? null
-  })
+  const activeTerminal = useAppStore((s) =>
+    s.terminals.find((x) => x.id === s.activeTerminalId)
+  )
+  const activeSessionId = activeTerminal?.claudeSessionId ?? null
+  const activeAgentType = activeTerminal?.agentType ?? (activeTerminal?.isClaudeMode ? 'claude' : undefined)
 
   const { snapshot: snap, isStale } = useContextSnapshot(activeSessionId)
   const total = snap?.total ?? 0
+  const contextLimit = getContextLimit(activeAgentType, snap?.model)
 
   const rows = useMemo(() => {
     if (!snap) return []
@@ -73,7 +75,11 @@ export function ContextWindowDrawer() {
           </div>
         ) : (
           <>
-            <ContextWindowHeader total={getContextUsedTokens(snap)} sessionId={activeSessionId} />
+            <ContextWindowHeader
+              total={getContextUsedTokens(snap)}
+              sessionId={activeSessionId}
+              limit={contextLimit}
+            />
             <div className="context-rows" role="list">
               {rows.map((r) => (
                 <ContextCategoryRow

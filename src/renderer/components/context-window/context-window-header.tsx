@@ -1,16 +1,17 @@
 import { memo } from 'react'
 import { formatTokens } from '@shared/utils/format-tokens'
-import { CONTEXT_LIMIT, CONTEXT_WARNING_THRESHOLD, getContextUsagePct } from './context-category-meta'
+import { CONTEXT_LIMIT, getContextUsagePct } from './context-category-meta'
 
 interface Props {
   total: number
   sessionId: string | null
+  limit?: number
 }
 
-function ContextWindowHeaderImpl({ total, sessionId }: Props) {
-  const warning = total > CONTEXT_WARNING_THRESHOLD
+function ContextWindowHeaderImpl({ total, sessionId, limit = CONTEXT_LIMIT }: Props) {
+  const warning = total > limit * 0.8
   const sidShort = sessionId ? sessionId.slice(0, 8) : '—'
-  const pct = getContextUsagePct(total)
+  const pct = getContextUsagePct(total, limit)
   return (
     <div className={`context-header${warning ? ' context-header-warn' : ''}`}>
       <div className="context-header-main">
@@ -18,7 +19,7 @@ function ContextWindowHeaderImpl({ total, sessionId }: Props) {
           <span className="context-header-total-label">Total</span>
           <span className="context-header-total-value">{formatTokens(total)}</span>
           <span className="context-header-pct">
-            {pct}% of {formatTokens(CONTEXT_LIMIT)}
+            {pct}% of {formatTokens(limit)}
           </span>
           {warning && (
             <span className="context-header-warn-badge" title="Approaching context limit">!</span>

@@ -5,10 +5,8 @@ import type { AgentType } from '@shared/types'
 import { useAppStore, useContextWindowStore, useSettingsStore } from '../../stores'
 import { useContextSnapshot } from '../../hooks/use-context-snapshot'
 import {
-  CONTEXT_CAUTION_THRESHOLD,
-  CONTEXT_LIMIT,
-  CONTEXT_WARNING_THRESHOLD,
   formatModelName,
+  getContextLimit,
   getContextUsagePct,
   getContextUsedTokens
 } from './context-category-meta'
@@ -36,11 +34,12 @@ function ContextUsageBarImpl({ terminalId, composerOpen = false, onToggleCompose
   if (!contextEnabled) return null
 
   const used = snapshot ? getContextUsedTokens(snapshot) : 0
-  const pct = getContextUsagePct(used)
+  const limit = getContextLimit(agentType, snapshot?.model)
+  const pct = getContextUsagePct(used, limit)
   const level =
-    used > CONTEXT_WARNING_THRESHOLD
+    used > limit * 0.8
       ? 'warn'
-      : used > CONTEXT_CAUTION_THRESHOLD
+      : used > limit * 0.6
         ? 'caution'
         : 'normal'
 
@@ -98,7 +97,7 @@ function ContextUsageBarImpl({ terminalId, composerOpen = false, onToggleCompose
 
         <span className="context-usage-bar-tokens">
           <strong>{formatTokens(used)}</strong>
-          <span className="context-usage-bar-limit"> / {formatTokens(CONTEXT_LIMIT)}</span>
+          <span className="context-usage-bar-limit"> / {formatTokens(limit)}</span>
         </span>
 
         <span

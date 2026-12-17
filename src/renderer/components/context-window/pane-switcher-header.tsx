@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../stores'
 import { useContextSnapshot } from '../../hooks/use-context-snapshot'
-import { getContextUsagePct, getContextUsedTokens } from './context-category-meta'
+import { getContextLimit, getContextUsagePct, getContextUsedTokens } from './context-category-meta'
 import type { AgentType, Terminal, TerminalTaskStatus } from '@shared/types'
 
 const AGENT_LABEL: Record<Exclude<AgentType, 'generic'> | 'generic' | 'none', string> = {
@@ -14,9 +14,9 @@ const AGENT_LABEL: Record<Exclude<AgentType, 'generic'> | 'generic' | 'none', st
   none: '—'
 }
 
-function formatPct(used: number): string {
+function formatPct(used: number, limit: number): string {
   if (used <= 0) return ''
-  return `${getContextUsagePct(used)}%`
+  return `${getContextUsagePct(used, limit)}%`
 }
 
 interface RowProps {
@@ -29,7 +29,8 @@ interface RowProps {
 function PaneRowImpl({ terminal, isActive, isFocused, onActivate }: RowProps) {
   const { snapshot } = useContextSnapshot(terminal.claudeSessionId ?? null)
   const used = snapshot ? getContextUsedTokens(snapshot) : 0
-  const pct = formatPct(used)
+  const limit = getContextLimit(terminal.agentType, snapshot?.model)
+  const pct = formatPct(used, limit)
   const agent = terminal.agentType ?? 'none'
   const status: TerminalTaskStatus = terminal.taskStatus ?? 'idle'
   const ref = useRef<HTMLDivElement>(null)

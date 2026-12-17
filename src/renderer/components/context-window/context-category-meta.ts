@@ -1,4 +1,4 @@
-import type { ContextCategory } from '@shared/types'
+import type { AgentType, ContextCategory } from '@shared/types'
 
 export interface CategoryMeta {
   label: string
@@ -17,8 +17,11 @@ export const CATEGORY_META: Record<ContextCategory, CategoryMeta> = {
   'user-messages': { label: 'User messages', color: 'var(--accent-pink, #f472b6)', order: 6 }
 }
 
-/** Context window size the usage percentage is measured against. */
+/** Default context window size (Claude Code 1M window). */
 export const CONTEXT_LIMIT = 1_000_000
+
+/** Antigravity CLI (`agy`) context window size (512k). */
+export const ANTIGRAVITY_CONTEXT_LIMIT = 512_000
 
 /** Warn when total tokens cross 80% of the context window. */
 export const CONTEXT_WARNING_THRESHOLD = CONTEXT_LIMIT * 0.8
@@ -26,9 +29,18 @@ export const CONTEXT_WARNING_THRESHOLD = CONTEXT_LIMIT * 0.8
 /** Caution color threshold at 60% of the context window. */
 export const CONTEXT_CAUTION_THRESHOLD = CONTEXT_LIMIT * 0.6
 
-/** Share of {@link CONTEXT_LIMIT} used, as a whole percentage capped at 100. */
-export function getContextUsagePct(total: number): number {
-  return Math.min(100, Math.round((total / CONTEXT_LIMIT) * 100))
+/** Resolve the context window limit for a pane's agent/model. */
+export function getContextLimit(agentType?: AgentType, model?: string): number {
+  if (agentType === 'antigravity' || model?.toLowerCase().startsWith('gemini-')) {
+    return ANTIGRAVITY_CONTEXT_LIMIT
+  }
+  return CONTEXT_LIMIT
+}
+
+/** Share of `limit` used, as a whole percentage capped at 100. */
+export function getContextUsagePct(total: number, limit = CONTEXT_LIMIT): number {
+  if (limit <= 0) return 0
+  return Math.min(100, Math.round((total / limit) * 100))
 }
 
 /**
