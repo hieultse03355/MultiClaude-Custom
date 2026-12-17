@@ -14,6 +14,7 @@ const MAX_OPTION_ROWS = 8
 
 const AGENT_EMOJI: Record<AgentType, string> = {
   claude: '🟣',
+  antigravity: '🚀',
   codex: '🟢',
   gemini: '🔵',
   aider: '🟠',

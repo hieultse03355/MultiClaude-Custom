@@ -54,10 +54,13 @@ function createWindow() {
   notificationManager = new NotificationManager()
   notificationManager.setWindow(mainWindow)
 
-  // Context window analyzer (piggybacks on existing JSONL watcher).
+  // Context window analyzer (piggybacks on Claude & Antigravity JSONL watchers).
   // Gated by AppSettings.enableContextWindow (startup-only; restart to toggle).
-  if (settingsStore.getSettings().enableContextWindow !== false) {
+  const contextWindowEnabled = settingsStore.getSettings().enableContextWindow !== false
+  notificationManager.setContextWindowEnabled(contextWindowEnabled)
+  if (contextWindowEnabled) {
     contextAnalyzer = new ContextWindowAnalyzer(notificationManager.getLogWatcher())
+    contextAnalyzer.addSource(notificationManager.getAntigravityLogWatcher())
     contextAnalyzer.on('error', (err) => {
       console.warn('[context-analyzer]', err)
     })

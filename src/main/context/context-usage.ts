@@ -1,4 +1,5 @@
 import * as fs from 'fs'
+import { parseAntigravityModelAndEffort } from './antigravity-log-watcher'
 
 /** How much of a transcript's tail to scan when seeding a session's usage. */
 const TAIL_BYTES = 1024 * 1024
@@ -19,8 +20,9 @@ export interface LineUsage {
 
 /**
  * Context usage, model and effort of a main-thread assistant line, read from
- * the API-reported `usage`. Returns null for any other line (user lines,
- * subagent sidechains, lines without usage).
+ * the API-reported `usage` (Claude Code) or `PLANNER_RESPONSE` token fields
+ * (Antigravity CLI). Returns null for any other line (user lines, subagent
+ * sidechains, lines without usage).
  */
 export function usageFromLine(line: unknown): LineUsage | null {
   if (!line || typeof line !== 'object') return null
@@ -29,8 +31,24 @@ export function usageFromLine(line: unknown): LineUsage | null {
     isSidechain?: boolean
     effort?: string
     perTurnEffort?: string
+    model?: string
+    input_tokens?: number
+    cache_read_tokens?: number
+    output_tokens?: number
     message?: { model?: string; usage?: UsageShape }
   }
+
+  // Raw Antigravity transcript.jsonl PLANNER_RESPONSE entry
+  if (l.type === 'PLANNER_RESPONSE') {
+    const tokens =
+      (l.input_tokens ?? 0) +
+      (l.cache_read_tokens ?? 0) +
+      (l.output_tokens ?? 0)
+    if (tokens <= 0) return null
+    const { model, effort } = parseAntigravityModelAndEffort(l.model)
+    return { tokens, model, effort }
+  }
+
   if (l.type !== 'assistant' || l.isSidechain) return null
   const u = l.message?.usage
   if (!u) return null
@@ -65,7 +83,7 @@ export function readLastUsage(filePath: string): LineUsage | null {
     if (start > 0) lines.shift()
     for (let i = lines.length - 1; i >= 0; i--) {
       const raw = lines[i].trim()
-      if (!raw.includes('"usage"')) continue
+      if (!raw.includes('"usage"') && !raw.includes('"PLANNER_RESPONSE"')) continue
       try {
         const usage = usageFromLine(JSON.parse(raw))
         if (usage) return usage

@@ -36,6 +36,7 @@ interface PTYProcess {
   // Invariant: bufferStartOffset + outputBuffer.length === bytesWritten
   bufferStartOffset: number
   inputBuffer: string
+  lastInputAt: number // Timestamp of last user input (distinguishes interactive panes from noisy log panes)
   lastOutputAt: number // Timestamp of last output for busy detection
   oscBuffer: string // Buffer for incomplete OSC sequences
   destroying?: boolean // Guard flag to prevent duplicate destroyAsync calls
@@ -54,6 +55,7 @@ export class TerminalManager extends EventEmitter {
   private resolvedWindowsPowerShellCommand: string | null = null
   private systemSuspended = false // Track system suspend state
   private nextTerminalNumber = 1
+  private inputSequence = 0
   // Shell list caching (C3: store Promise, not raw array — prevents startup race)
   private shellsPromise: Promise<ShellInfo[]> | null = null
   // WSL info cache (set from startup on Windows)
@@ -286,7 +288,14 @@ export class TerminalManager extends EventEmitter {
 
   private extractClaudeSessionId(command: string): string | undefined {
     const match = command.match(/(?:^|\s)--resume(?:=|\s+)(\S+)/)
-    return match?.[1]
+    const id = match?.[1]
+    return id && !id.startsWith('-') ? id : undefined
+  }
+
+  private extractAntigravitySessionId(command: string): string | undefined {
+    const match = command.match(/(?:^|\s)(?:--conversation|--resume|-r)(?:=|\s+)(\S+)/)
+    const id = match?.[1]
+    return id && !id.startsWith('-') ? id : undefined
   }
 
   private getCreatedAtMs(createdAt: Date | string): number {
@@ -402,6 +411,12 @@ export class TerminalManager extends EventEmitter {
           } else {
             // Non-claude agents also get title updates
             term.metadata.allowTitleUpdate = true
+            if (agentType === 'antigravity') {
+              const sessionId = this.extractAntigravitySessionId(command)
+              if (sessionId) {
+                this.setClaudeSessionId(term, sessionId)
+              }
+            }
           }
 
           this.emit('agentDetected', { terminalId: term.id, agentType })
@@ -462,6 +477,7 @@ export class TerminalManager extends EventEmitter {
       bytesWritten: 0,
       bufferStartOffset: 0,
       inputBuffer: '',
+      lastInputAt: 0,
       lastOutputAt: 0,
       oscBuffer: ''
     }
@@ -575,6 +591,7 @@ export class TerminalManager extends EventEmitter {
       return false
     }
     try {
+      term.lastInputAt = ++this.inputSequence
       this.processInputForAgentDetection(term, data)
       term.pty.write(data)
       return true
@@ -919,21 +936,44 @@ export class TerminalManager extends EventEmitter {
    * This is used when JSONL transcript events arrive before the terminal knows its session ID.
    */
   attachClaudeSession(sessionId: string, cwd: string): { id: string } | undefined {
+    return this.attachAgentSession(sessionId, cwd, 'claude')
+  }
+
+  /**
+   * Attach an agent session ID (Claude or Antigravity) to the best matching live terminal.
+   *
+   * Multi-terminal safe:
+   *  - Never overwrites an already-bound terminal if an unbound terminal of the same agent
+   *    (or a more-recently-active unbound generic terminal in the same CWD — e.g. launched via
+   *    shell history/alias where raw keystroke detection missed the binary name) is available.
+   *  - Keeps Claude and Antigravity sessions isolated even inside the same workspace directory.
+   */
+  attachAgentSession(
+    sessionId: string,
+    cwd: string,
+    agentType: 'claude' | 'antigravity' = 'claude'
+  ): { id: string } | undefined {
     const allTerminals = Array.from(this.terminals.values())
+    const matchesAgent = (t: PTYProcess): boolean =>
+      agentType === 'claude'
+        ? t.metadata.agentType === 'claude' || t.metadata.isClaudeMode
+        : t.metadata.agentType === agentType
+
     const existing = this.findByClaudeSessionId(sessionId)
     if (existing) {
-      // If a *live* claude terminal still holds this id, accept it.
+      // If a *live* terminal of this agent type still holds this id, accept it.
       const liveHolder = this.terminals.get(existing.id)
-      const holderIsActive = !!(liveHolder
-        && (liveHolder.metadata.isClaudeMode || liveHolder.metadata.agentType === 'claude'))
+      const holderIsActive = !!(liveHolder && matchesAgent(liveHolder))
 
-      // Prefer rebinding when there is a strictly better candidate: another live
-      // claude terminal whose CWD matches and which has been active more recently
-      // than the current holder. This handles `claude --resume <id>` invoked in a
-      // new terminal while the original holder has exited claude.
+      // Prefer rebinding ONLY to an *unbound* live terminal of the same agent
+      // whose CWD matches and which has been active more recently than the
+      // current holder (e.g. `claude --resume <id>` in a new terminal).
+      // Requiring `!t.metadata.claudeSessionId` prevents two concurrent panes in
+      // the same project from stealing/swapping each other's active sessions.
       const betterCandidate = allTerminals.find(t =>
         t.metadata.id !== existing.id
-        && (t.metadata.agentType === 'claude' || t.metadata.isClaudeMode)
+        && !t.metadata.claudeSessionId
+        && matchesAgent(t)
         && (!cwd || t.metadata.cwd === cwd)
         && (!liveHolder || t.lastOutputAt > liveHolder.lastOutputAt)
       )
@@ -943,61 +983,99 @@ export class TerminalManager extends EventEmitter {
       // which will transfer ownership via setClaudeSessionId.
     }
 
-    const claudeTerminals = allTerminals
-      .filter(term => term.metadata.agentType === 'claude' || term.metadata.isClaudeMode)
+    const agentTerminals = allTerminals.filter(matchesAgent)
+    const unboundAgentTerminals = agentTerminals.filter(t => !t.metadata.claudeSessionId)
+    const boundAgentTerminals = agentTerminals.filter(t => !!t.metadata.claudeSessionId)
+    // Unbound terminals with no detected agent yet (e.g. launched via shell history, alias, or paste)
+    const unboundGenericTerminals = allTerminals.filter(
+      t => !t.metadata.claudeSessionId && !t.metadata.agentType && !t.metadata.isClaudeMode
+    )
 
-    // Prefer unbound terminals, then most recently active
-    const sortByAffinity = (list: PTYProcess[]) =>
-      list.sort((a, b) => {
-        const aUnbound = a.metadata.claudeSessionId ? 0 : 1
-        const bUnbound = b.metadata.claudeSessionId ? 0 : 1
-        if (aUnbound !== bUnbound) return bUnbound - aUnbound
+    // Sort by most recently active (input activity preferred over raw output so noisy dev
+    // servers don't outrank interactive panes), then output recency, then newest created.
+    const sortByRecency = (list: PTYProcess[]) =>
+      list.slice().sort((a, b) => {
+        if (a.lastInputAt !== b.lastInputAt) return b.lastInputAt - a.lastInputAt
         if (a.lastOutputAt !== b.lastOutputAt) return b.lastOutputAt - a.lastOutputAt
         return this.getCreatedAtMs(b.metadata.createdAt) - this.getCreatedAtMs(a.metadata.createdAt)
       })
 
-    // Tier 1: Exact CWD match among known Claude terminals
-    const exactMatch = sortByAffinity(
-      claudeTerminals.filter(t => t.metadata.cwd === cwd)
-    )[0]
-
-    // Tier 2: Same project basename (handles symlinks, resolved paths, sub-dirs)
-    const cwdBasename = cwd ? path.basename(cwd) : ''
-    const basenameMatch = !exactMatch && cwdBasename
-      ? sortByAffinity(
-          claudeTerminals.filter(t => path.basename(t.metadata.cwd || '') === cwdBasename)
-        )[0]
-      : undefined
-
-    // Tier 3: Most recently active Claude terminal (last resort within claude set)
-    const claudeFallback = !exactMatch && !basenameMatch
-      ? sortByAffinity(claudeTerminals)[0]
-      : undefined
-
-    // Tier 4: No Claude-flagged terminal found — keystroke detection can miss
-    // `claude` (restored PTY, paste, history recall, certain shells). Fall back
-    // to *any* unbound terminal matching cwd, then any matching basename, then
-    // the most recently active terminal. Upgrade it to Claude mode on bind.
-    let relaxedCandidate: PTYProcess | undefined
-    if (!exactMatch && !basenameMatch && !claudeFallback) {
-      const unbound = allTerminals.filter(t => !t.metadata.claudeSessionId)
-      relaxedCandidate =
-        sortByAffinity(unbound.filter(t => t.metadata.cwd === cwd))[0]
-        ?? (cwdBasename
-          ? sortByAffinity(unbound.filter(t => path.basename(t.metadata.cwd || '') === cwdBasename))[0]
-          : undefined)
-        ?? sortByAffinity(unbound)[0]
+    const isMoreInteractivelyRecent = (generic: PTYProcess, bound: PTYProcess): boolean => {
+      // When user input timestamps exist on either pane, compare input recency so a noisy
+      // background dev server (`npm run dev`) cannot hijack a `/clear` session from an
+      // interactive agent pane.
+      if (generic.lastInputAt > 0 || bound.lastInputAt > 0) {
+        return generic.lastInputAt > bound.lastInputAt
+      }
+      return generic.lastOutputAt > bound.lastOutputAt
     }
 
-    const candidate = exactMatch ?? basenameMatch ?? claudeFallback ?? relaxedCandidate
+    const cwdBasename = cwd ? path.basename(cwd) : ''
+    const byExactCwd = (list: PTYProcess[]) => (cwd ? list.filter(t => t.metadata.cwd === cwd) : [])
+    const byBasename = (list: PTYProcess[]) =>
+      cwdBasename ? list.filter(t => path.basename(t.metadata.cwd || '') === cwdBasename) : []
+
+    // Priority 1: Unbound terminal already detected as this agent (exact CWD → basename → any)
+    let candidate: PTYProcess | undefined =
+      sortByRecency(byExactCwd(unboundAgentTerminals))[0]
+      ?? sortByRecency(byBasename(unboundAgentTerminals))[0]
+      ?? sortByRecency(unboundAgentTerminals)[0]
+
+    let upgradedGeneric = false
+
+    // Priority 2: Exact CWD — prefer unbound generic pane if no bound agent exists here OR
+    // the generic pane had more recent user interaction (e.g. Up-Arrow history launch);
+    // otherwise rebind the bound agent pane (e.g. `/clear` in same pane).
+    if (!candidate) {
+      const topGenericExact = sortByRecency(byExactCwd(unboundGenericTerminals))[0]
+      const topBoundExact = sortByRecency(byExactCwd(boundAgentTerminals))[0]
+      if (topGenericExact && (!topBoundExact || isMoreInteractivelyRecent(topGenericExact, topBoundExact))) {
+        candidate = topGenericExact
+        upgradedGeneric = true
+      } else if (topBoundExact) {
+        candidate = topBoundExact
+      }
+    }
+
+    // Priority 3: Basename match (handles symlinks / resolved paths / subdirs)
+    if (!candidate) {
+      const topGenericBase = sortByRecency(byBasename(unboundGenericTerminals))[0]
+      const topBoundBase = sortByRecency(byBasename(boundAgentTerminals))[0]
+      if (topGenericBase && (!topBoundBase || isMoreInteractivelyRecent(topGenericBase, topBoundBase))) {
+        candidate = topGenericBase
+        upgradedGeneric = true
+      } else if (topBoundBase) {
+        candidate = topBoundBase
+      }
+    }
+
+    // Priority 4: Last resort — prefer an existing bound agent terminal over upgrading an
+    // unrelated generic shell from another project; only upgrade an arbitrary generic pane
+    // when no agent terminals exist at all.
+    if (!candidate) {
+      const topBoundAny = sortByRecency(boundAgentTerminals)[0]
+      if (topBoundAny) {
+        candidate = topBoundAny
+      } else if (agentTerminals.length === 0) {
+        const topGenericAny = sortByRecency(unboundGenericTerminals)[0]
+        if (topGenericAny) {
+          candidate = topGenericAny
+          upgradedGeneric = true
+        }
+      }
+    }
+
     if (!candidate) return undefined
 
-    // If we took the relaxed path, mark the terminal as Claude-mode so the UI
-    // badge / filters behave correctly going forward.
-    if (relaxedCandidate && !candidate.metadata.isClaudeMode) {
-      this.setClaudeMode(candidate)
-      candidate.metadata.agentType = 'claude'
-      this.emit('agentDetected', { terminalId: candidate.id, agentType: 'claude' as AgentType })
+    // If we upgraded a generic terminal, mark its agentType so UI badges and future bindings know
+    if (upgradedGeneric && !matchesAgent(candidate)) {
+      if (agentType === 'claude') {
+        this.setClaudeMode(candidate)
+      } else {
+        candidate.metadata.allowTitleUpdate = true
+      }
+      candidate.metadata.agentType = agentType
+      this.emit('agentDetected', { terminalId: candidate.id, agentType })
     }
 
     this.setClaudeSessionId(candidate, sessionId)

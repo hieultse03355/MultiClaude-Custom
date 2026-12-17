@@ -109,8 +109,14 @@ export function registerIpcHandlers(window: BrowserWindow, managers: Managers) {
     notificationManager.handleAgentExit(terminalId, exitCode)
   })
 
-  // Forward Claude session id changes (for context-window drawer binding)
+  // Forward agent session id changes (for context-window bar & drawer binding)
   terminalManager.on('claudeSessionIdChanged', ({ terminalId, sessionId }: { terminalId: string; sessionId: string | undefined }) => {
+    if (sessionId) {
+      const term = terminalManager.get(terminalId)
+      if (term?.agentType === 'antigravity') {
+        notificationManager.watchAntigravitySession(sessionId, term.cwd)
+      }
+    }
     if (!window.isDestroyed()) {
       window.webContents.send(IPC_CHANNELS.TERMINAL_CLAUDE_SESSION_ID_CHANGED, { terminalId, sessionId })
     }

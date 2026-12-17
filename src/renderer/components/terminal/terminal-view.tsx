@@ -69,6 +69,8 @@ export interface TerminalRefreshHandle {
   scrollToTop: () => void
   scrollToBottom: () => void
   getViewportSnapshot: () => { viewportY: number | null; isAtBottom: boolean }
+  isBracketedPaste: () => boolean
+  focus: () => void
 }
 
 interface TerminalViewProps {
@@ -318,13 +320,17 @@ export const TerminalView = memo(function TerminalView({
   // Focus when becomes active, blur when inactive
   // Note: scroll restoration and cursor are handled by visibility effect in use-terminal.ts
   useEffect(() => {
+    const isComposerFocused = () =>
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement.closest('.prompt-composer') !== null
+
     if (isActive) {
-      focus()
+      if (!isComposerFocused()) focus()
       restoreActiveRender()
       // Delayed cursor restore to handle WebGL reload timing
       const timer = setTimeout(() => {
         restoreActiveRender()
-        showCursor()
+        if (!isComposerFocused()) showCursor()
       }, 100)
       return () => clearTimeout(timer)
     } else {
@@ -336,9 +342,14 @@ export const TerminalView = memo(function TerminalView({
     if (!isActive) return
 
     const handleWindowFocus = () => {
-      focus()
+      const inComposer =
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('.prompt-composer') !== null
       restoreActiveRender()
-      showCursor()
+      if (!inComposer) {
+        focus()
+        showCursor()
+      }
     }
 
     window.addEventListener('focus', handleWindowFocus)
@@ -356,9 +367,11 @@ export const TerminalView = memo(function TerminalView({
       refresh: () => refresh(),
       scrollToTop,
       scrollToBottom,
-      getViewportSnapshot
+      getViewportSnapshot,
+      isBracketedPaste: () => terminalRef.current?.modes?.bracketedPasteMode === true,
+      focus
     })
-  }, [refresh, scrollToTop, scrollToBottom, getViewportSnapshot, onRefreshReady])
+  }, [refresh, scrollToTop, scrollToBottom, getViewportSnapshot, focus, terminalRef, onRefreshReady])
 
   return (
     <div

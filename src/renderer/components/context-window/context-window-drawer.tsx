@@ -62,14 +62,14 @@ export function ContextWindowDrawer() {
     >
       <aside
         role="complementary"
-        aria-label="Claude context window breakdown"
+        aria-label="Agent context window breakdown"
         className="context-window-body"
         data-testid="context-window-body"
       >
         {advancedEnabled ? <PaneSwitcherHeader /> : null}
         {!activeSessionId || !snap ? (
           <div className="context-empty" data-testid="context-empty">
-            No Claude session in the active pane yet.
+            No Claude or Antigravity session in the active pane yet.
           </div>
         ) : (
           <>

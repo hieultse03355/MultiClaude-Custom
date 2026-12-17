@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, memo, useState, useMemo } from 'react'
 import { TerminalView, type TerminalRefreshHandle } from './terminal-view'
 import { AttachmentStrip } from './attachment-strip'
+import { PromptComposer } from './prompt-composer'
 import { ContextUsageBar } from '../context-window/context-usage-bar'
 import { useFileDrop } from '../../hooks/use-file-drop'
 import { clearPendingDropTerminal, setPendingDropTerminal } from '../../utils/file-drop-handler'
@@ -42,6 +43,7 @@ export const TerminalPane = memo(function TerminalPane({
   const terminalRefreshRef = useRef<TerminalRefreshHandle | null>(null)
   const [isEditing, setIsEditing] = useState(false)
   const [editTitle, setEditTitle] = useState(title)
+  const [composerOpen, setComposerOpen] = useState(false)
   const restoredInitialOutput = useMemo(
     () => initialOutput ?? useAppStore.getState().getTerminalOutput(terminalId),
     [initialOutput, terminalId]
@@ -87,7 +89,31 @@ export const TerminalPane = memo(function TerminalPane({
     }
   }, [onInsertFilePath])
 
-  // Keyboard shortcut for file picker (Ctrl+Shift+I)
+  const handleReturnTerminalFocus = useCallback(() => {
+    terminalRefreshRef.current?.focus()
+  }, [])
+
+  const handleToggleComposer = useCallback(() => {
+    onActivate()
+    setComposerOpen((prev) => {
+      const next = !prev
+      if (!next) {
+        requestAnimationFrame(() => terminalRefreshRef.current?.focus())
+      }
+      return next
+    })
+  }, [onActivate])
+
+  const handleCloseComposer = useCallback(() => {
+    setComposerOpen(false)
+    requestAnimationFrame(() => terminalRefreshRef.current?.focus())
+  }, [])
+
+  const handleIsBracketedPaste = useCallback(() => {
+    return terminalRefreshRef.current?.isBracketedPaste() ?? false
+  }, [])
+
+  // Keyboard shortcuts on active pane: Ctrl+Shift+I (file picker), Cmd/Ctrl+Shift+E (Prompt Composer)
   useEffect(() => {
     if (!isActive) return
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -95,6 +121,15 @@ export const TerminalPane = memo(function TerminalPane({
         e.preventDefault()
         window.electron.filePicker.open().then(paths => {
           if (paths && paths.length > 0) onInsertFilePath?.(paths)
+        })
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')) {
+        e.preventDefault()
+        setComposerOpen((prev) => {
+          const next = !prev
+          if (!next) {
+            requestAnimationFrame(() => terminalRefreshRef.current?.focus())
+          }
+          return next
         })
       }
     }
@@ -284,8 +319,22 @@ export const TerminalPane = memo(function TerminalPane({
         />
       </div>
 
-      {/* Context usage footer — hidden until the pane's Claude session reports a snapshot */}
-      <ContextUsageBar terminalId={terminalId} />
+      {/* Toggleable native Prompt Composer (full mouse editing + Vietnamese IME) */}
+      <PromptComposer
+        terminalId={terminalId}
+        isOpen={composerOpen}
+        isBracketedPaste={handleIsBracketedPaste}
+        onActivate={onActivate}
+        onReturnFocus={handleReturnTerminalFocus}
+        onClose={handleCloseComposer}
+      />
+
+      {/* Always-visible context usage footer (Claude + Antigravity + idle new terminals) */}
+      <ContextUsageBar
+        terminalId={terminalId}
+        composerOpen={composerOpen}
+        onToggleComposer={handleToggleComposer}
+      />
 
       {/* Attachment thumbnail strip — hidden when no entries */}
       <AttachmentStrip terminalId={terminalId} onRemove={handleAttachmentRemoveClick} />

@@ -1,7 +1,7 @@
 import type { PaneTree } from './pane-tree'
 
 // Agent type detected from terminal command input
-export type AgentType = 'claude' | 'codex' | 'gemini' | 'aider' | 'generic'
+export type AgentType = 'claude' | 'antigravity' | 'codex' | 'gemini' | 'aider' | 'generic'
 
 /** Per-terminal task lifecycle state derived from notification events. */
 export type TerminalTaskStatus = 'idle' | 'running' | 'review' | 'done' | 'failed'

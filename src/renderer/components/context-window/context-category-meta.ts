@@ -23,6 +23,9 @@ export const CONTEXT_LIMIT = 1_000_000
 /** Warn when total tokens cross 80% of the context window. */
 export const CONTEXT_WARNING_THRESHOLD = CONTEXT_LIMIT * 0.8
 
+/** Caution color threshold at 60% of the context window. */
+export const CONTEXT_CAUTION_THRESHOLD = CONTEXT_LIMIT * 0.6
+
 /** Share of {@link CONTEXT_LIMIT} used, as a whole percentage capped at 100. */
 export function getContextUsagePct(total: number): number {
   return Math.min(100, Math.round((total / CONTEXT_LIMIT) * 100))
@@ -36,9 +39,30 @@ export function getContextUsedTokens(snapshot: { usedTokens?: number; total: num
   return snapshot.usedTokens ?? snapshot.total
 }
 
-/** Short display name for a model id: `claude-opus-5-5` → `Opus 5.5`. */
+/**
+ * Short display name for a model id:
+ *  - `claude-opus-5-5` → `Opus 5.5`
+ *  - `gemini-4-neon` / `gemini-4-neon-high` → `Gemini 4 Neon`
+ *  - `gemini-4-hydrogen-tiered-high` → `Gemini 4 Hydrogen`
+ *  - `gemini-2.5-pro` → `Gemini 2.5 Pro`
+ */
 export function formatModelName(model: string): string {
-  const m = /^claude-([a-z]+)-(\d+(?:-\d+)*?)(?:-\d{8})?$/.exec(model)
-  if (!m) return model
-  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2].replace(/-/g, '.')}`
+  const claudeMatch = /^claude-([a-z]+)-(\d+(?:-\d+)*?)(?:-\d{8})?$/.exec(model)
+  if (claudeMatch) {
+    return `${claudeMatch[1][0].toUpperCase()}${claudeMatch[1].slice(1)} ${claudeMatch[2].replace(/-/g, '.')}`
+  }
+
+  const geminiMatch = /^gemini-([\d.]+)-([a-z0-9-]+)$/i.exec(model)
+  if (geminiMatch) {
+    const version = geminiMatch[1]
+    const variantTokens = geminiMatch[2]
+      .replace(/-(?:tiered-)?(?:none|low|medium|high|xhigh|max)$/i, '')
+      .replace(/-tiered$/i, '')
+      .split('-')
+      .filter(Boolean)
+      .map((part) => part[0].toUpperCase() + part.slice(1))
+    return `Gemini ${version}${variantTokens.length ? ` ${variantTokens.join(' ')}` : ''}`
+  }
+
+  return model
 }

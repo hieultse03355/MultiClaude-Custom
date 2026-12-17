@@ -744,5 +744,89 @@ describe('TerminalManager', () => {
       expect(manager.get(t1.id)?.claudeSessionId).toBeUndefined()
       expect(manager.get(t2.id)?.claudeSessionId).toBe('sess-Z')
     })
+
+    it('detects Antigravity CLI (agy) and extracts conversation id from -r / --conversation', () => {
+      const detected: Array<{ terminalId: string; agentType: string }> = []
+      manager.on('agentDetected', (ev) => detected.push(ev))
+
+      const t1 = manager.create({ cwd: '/work/app' })
+      manager.write(t1.id, 'agy -r conv-agy-99\r')
+
+      expect(manager.get(t1.id)?.agentType).toBe('antigravity')
+      expect(manager.get(t1.id)?.claudeSessionId).toBe('conv-agy-99')
+      expect(detected).toContainEqual({ terminalId: t1.id, agentType: 'antigravity' })
+    })
+
+    it('binds a newly opened terminal without stealing an existing bound terminal session', () => {
+      const t1 = manager.create({ cwd: '/work/app' })
+      manager.write(t1.id, 'claude\r')
+      expect(manager.attachClaudeSession('sess-1', '/work/app')).toEqual({ id: t1.id })
+
+      // Open a second terminal in the same project (e.g. launched via Up-Arrow history so agentType is unset)
+      const t2 = manager.create({ cwd: '/work/app' })
+      manager.write(t2.id, '\x1b[A\r')
+      mockPty._dataCallback?.('new output in t2')
+
+      // New session should bind to unbound t2, leaving t1 bound to sess-1
+      const bound = manager.attachClaudeSession('sess-2', '/work/app')
+      expect(bound).toEqual({ id: t2.id })
+      expect(manager.get(t1.id)?.claudeSessionId).toBe('sess-1')
+      expect(manager.get(t2.id)?.claudeSessionId).toBe('sess-2')
+      expect(manager.get(t2.id)?.agentType).toBe('claude')
+    })
+
+    it('keeps Claude and Antigravity sessions isolated in the same project directory', () => {
+      const tClaude = manager.create({ cwd: '/work/app' })
+      manager.write(tClaude.id, 'claude\r')
+      expect(manager.attachAgentSession('claude-1', '/work/app', 'claude')).toEqual({ id: tClaude.id })
+
+      const tAgy = manager.create({ cwd: '/work/app' })
+      manager.write(tAgy.id, 'agy\r')
+      expect(manager.attachAgentSession('agy-1', '/work/app', 'antigravity')).toEqual({ id: tAgy.id })
+
+      expect(manager.get(tClaude.id)?.claudeSessionId).toBe('claude-1')
+      expect(manager.get(tAgy.id)?.claudeSessionId).toBe('agy-1')
+      expect(manager.get(tAgy.id)?.agentType).toBe('antigravity')
+    })
+
+    it('does not swap sessions between two concurrent bound panes in the same CWD', () => {
+      const t1 = manager.create({ cwd: '/work/app' })
+      manager.write(t1.id, 'claude\r')
+      expect(manager.attachClaudeSession('sess-1', '/work/app')).toEqual({ id: t1.id })
+
+      const t2 = manager.create({ cwd: '/work/app' })
+      manager.write(t2.id, 'claude\r')
+      expect(manager.attachClaudeSession('sess-2', '/work/app')).toEqual({ id: t2.id })
+
+      // Simulate t2 producing newer output when sess-1's debounced JSONL line arrives
+      mockPty._dataCallback?.('t2 output')
+      expect(manager.attachClaudeSession('sess-1', '/work/app')).toEqual({ id: t1.id })
+      expect(manager.get(t1.id)?.claudeSessionId).toBe('sess-1')
+      expect(manager.get(t2.id)?.claudeSessionId).toBe('sess-2')
+    })
+
+    it('does not let a noisy background shell steal a /clear session from an interactive Claude pane', () => {
+      const tClaude = manager.create({ cwd: '/work/app' })
+      manager.write(tClaude.id, 'claude\r')
+      expect(manager.attachClaudeSession('sess-old', '/work/app')).toEqual({ id: tClaude.id })
+
+      // Background generic pane emitting logs with zero user input
+      const tDevServer = manager.create({ cwd: '/work/app' })
+      mockPty._dataCallback?.('GET /api/health 200\n')
+
+      // User runs /clear inside tClaude -> new session should rebind tClaude, NOT upgrade tDevServer
+      manager.write(tClaude.id, '/clear\r')
+      expect(manager.attachClaudeSession('sess-new', '/work/app')).toEqual({ id: tClaude.id })
+      expect(manager.get(tClaude.id)?.claudeSessionId).toBe('sess-new')
+      expect(manager.get(tDevServer.id)?.claudeSessionId).toBeUndefined()
+      expect(manager.get(tDevServer.id)?.agentType).toBeUndefined()
+    })
+
+    it('ignores flag-like arguments after -r / --resume', () => {
+      const t1 = manager.create({ cwd: '/work/app' })
+      manager.write(t1.id, 'agy -r --model gemini-4-neon\r')
+      expect(manager.get(t1.id)?.agentType).toBe('antigravity')
+      expect(manager.get(t1.id)?.claudeSessionId).toBeUndefined()
+    })
   })
 })

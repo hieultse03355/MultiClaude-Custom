@@ -8,6 +8,13 @@ describe('formatModelName', () => {
     expect(formatModelName('claude-fable-5-1')).toBe('Fable 5.1')
   })
 
+  it('formats Gemini and Antigravity model ids cleanly', () => {
+    expect(formatModelName('gemini-4-neon')).toBe('Gemini 4 Neon')
+    expect(formatModelName('gemini-4-neon-high')).toBe('Gemini 4 Neon')
+    expect(formatModelName('gemini-4-hydrogen-tiered-high')).toBe('Gemini 4 Hydrogen')
+    expect(formatModelName('gemini-2.5-pro')).toBe('Gemini 2.5 Pro')
+  })
+
   it('returns unrecognised ids unchanged', () => {
     expect(formatModelName('<synthetic>')).toBe('<synthetic>')
   })

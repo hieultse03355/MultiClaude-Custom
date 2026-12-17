@@ -17,6 +17,7 @@ import { TelegramAuthFlow } from './telegram-auth-flow'
 import { pendingQuestionStore } from './pending-question-store'
 import { pendingPermissionStore } from './pending-permission-store'
 import { ClaudeLogWatcher } from './claude-log-watcher'
+import { AntigravityLogWatcher, type AntigravitySessionDiscoveredEvent } from '../context/antigravity-log-watcher'
 import { MobileControlManager, type MobileControlStatus } from './mobile-control-manager'
 import { generateTaskEventId } from './parser-utils'
 import type { RemoteControlStatus, TerminalTaskStatus } from '@shared/types'
@@ -57,6 +58,8 @@ export class NotificationManager extends EventEmitter {
   private window: BrowserWindow | null = null
   private cleanupInterval: NodeJS.Timeout | null = null
   private logWatcher: ClaudeLogWatcher
+  private antigravityLogWatcher: AntigravityLogWatcher
+  private contextWindowEnabled = true
 
   // Map terminalId -> projectName for context (used by OutputParser path)
   private terminalProjects: Map<string, string> = new Map()
@@ -90,6 +93,7 @@ export class NotificationManager extends EventEmitter {
     this.focusDetector = new FocusDetector()
     this.taskTracker = new TaskTracker()
     this.logWatcher = new ClaudeLogWatcher()
+    this.antigravityLogWatcher = new AntigravityLogWatcher()
 
     // Load persisted settings, merge with defaults and computed fields
     const persisted = this.store.get('notificationSettings', {})
@@ -125,6 +129,16 @@ export class NotificationManager extends EventEmitter {
       // holder when binding is healthy, but rebinds when the holder is stale
       // (e.g. claude exited there and was resumed in a different terminal).
       this.terminalManagerRef?.attachClaudeSession(ev.sessionId, ev.cwd ?? '')
+    })
+
+    // Bind Antigravity sessions as soon as history.jsonl or transcript.jsonl sees activity
+    this.antigravityLogWatcher.on('sessionDiscovered', (ev: AntigravitySessionDiscoveredEvent) => {
+      if (!ev.sessionId) return
+      this.terminalManagerRef?.attachAgentSession(ev.sessionId, ev.cwd ?? '', 'antigravity')
+    })
+    this.antigravityLogWatcher.on('jsonlLine', (ev: { sessionId?: string; cwd?: string }) => {
+      if (!ev.sessionId) return
+      this.terminalManagerRef?.attachAgentSession(ev.sessionId, ev.cwd ?? '', 'antigravity')
     })
 
     // Listen for task completion events from JSONL transcript watcher
@@ -163,6 +177,25 @@ export class NotificationManager extends EventEmitter {
    * can subscribe to `jsonlLine` events without reopening the same files. */
   getLogWatcher(): ClaudeLogWatcher {
     return this.logWatcher
+  }
+
+  /** Expose the Antigravity transcript watcher for the context-window analyzer. */
+  getAntigravityLogWatcher(): AntigravityLogWatcher {
+    return this.antigravityLogWatcher
+  }
+
+  /** Enable or disable Antigravity context log watching (mirrors enableContextWindow setting). */
+  setContextWindowEnabled(enabled: boolean): void {
+    this.contextWindowEnabled = enabled
+    if (!enabled) {
+      this.antigravityLogWatcher.destroy()
+    }
+  }
+
+  /** Explicitly watch an Antigravity conversation ID (e.g. `agy -r <id>`). */
+  watchAntigravitySession(sessionId: string, cwd?: string): void {
+    if (!this.contextWindowEnabled) return
+    this.antigravityLogWatcher.watchSession(sessionId, cwd)
   }
 
   /** Store references to managers for remote control command routing */
@@ -223,10 +256,13 @@ export class NotificationManager extends EventEmitter {
    * Call this when a terminal is created with a known CWD.
    */
   registerTerminalCwd(terminalId: string, cwd: string): void {
-    // Only watch JSONL transcripts for Claude terminals (or unknown — may be Claude)
+    // Watch JSONL transcripts for both Claude and Antigravity (unknown terminals may launch either)
     const agentType = this.terminalAgentTypes.get(terminalId)
     if (!agentType || agentType === 'claude') {
       this.logWatcher.register(cwd)
+    }
+    if (this.contextWindowEnabled && (!agentType || agentType === 'antigravity')) {
+      this.antigravityLogWatcher.register(cwd)
     }
     this.setTerminalProject(terminalId, path.basename(cwd))
   }
@@ -761,5 +797,6 @@ export class NotificationManager extends EventEmitter {
     this.terminalProjects.clear()
     this.terminalAgentTypes.clear()
     this.logWatcher.destroy()
+    this.antigravityLogWatcher.destroy()
   }
 }

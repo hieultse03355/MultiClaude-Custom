@@ -35,6 +35,11 @@ import { getTerminalFontFamilyById, isAllowedExternalUrl, SCROLLBACK_DEFAULT, SC
 import { shouldBypassXtermShortcut } from '../utils'
 import { getCsiUEnterSequence } from '../utils/keyboard-enhancement-utils'
 import { createTerminalDraftUndo } from '../utils/terminal-draft-undo'
+import {
+  computePromptClickSequence,
+  computePromptSelectionDeleteSequence,
+  isClickableLinkAtColumn,
+} from '../utils/terminal-prompt-mouse'
 import { getCurrentTerminalTheme } from './use-terminal-font-theme'
 
 const TERMINAL_INIT_DELAY = 50         // ms after terminal.open() before loading addons
@@ -254,32 +259,104 @@ export function useTerminalInit(params: UseTerminalInitParams): UseTerminalInitR
     // v6: fires after each chunk is parsed, before render — used to refresh scroll snapshot
     terminal.onWriteParsed(onWriteParsed)
 
+    const draftUndo = createTerminalDraftUndo()
+    const recordPastedText = (payload: string) => {
+      draftUndo.recordInput(payload, { grouped: true })
+    }
+
     const viewportElement = terminal.element?.querySelector('.xterm-viewport') as HTMLElement | null
-    if (viewportElement) {
+    const screenElement = terminal.element?.querySelector('.xterm-screen') as HTMLElement | null
+    if (viewportElement || screenElement) {
       const viewportListeners: ViewportEventListener[] = []
       const addViewportListener = (target: EventTarget, type: string, handler: EventListener) => {
         target.addEventListener(type, handler)
         viewportListeners.push({ target, type, handler })
       }
 
-      addViewportListener(viewportElement, 'scroll', () => syncScrollPosition(userViewportInteractingRef.current))
-      addViewportListener(viewportElement, 'wheel', () => markUserViewportInteraction(USER_SCROLL_WHEEL_GRACE))
-      addViewportListener(viewportElement, 'pointerdown', (event) => {
-        if (!(event instanceof PointerEvent)) return
-        if (!isPointerOnViewportScrollbar({
-          clientX: event.clientX,
-          viewportClientWidth: viewportElement.clientWidth,
-          viewportOffsetWidth: viewportElement.offsetWidth,
-          viewportRight: viewportElement.getBoundingClientRect().right
-        })) return
+      if (viewportElement) {
+        addViewportListener(viewportElement, 'scroll', () => syncScrollPosition(userViewportInteractingRef.current))
+        addViewportListener(viewportElement, 'wheel', () => markUserViewportInteraction(USER_SCROLL_WHEEL_GRACE))
+        addViewportListener(viewportElement, 'pointerdown', (event) => {
+          if (!(event instanceof PointerEvent)) return
+          if (!isPointerOnViewportScrollbar({
+            clientX: event.clientX,
+            viewportClientWidth: viewportElement.clientWidth,
+            viewportOffsetWidth: viewportElement.offsetWidth,
+            viewportRight: viewportElement.getBoundingClientRect().right
+          })) return
 
-        markUserViewportInteraction(USER_SCROLL_DRAG_GRACE)
-      })
-      addViewportListener(window, 'pointerup', clearUserViewportInteraction)
-      addViewportListener(window, 'pointercancel', clearUserViewportInteraction)
-      addViewportListener(viewportElement, 'touchstart', () => markUserViewportInteraction(USER_SCROLL_DRAG_GRACE))
-      addViewportListener(viewportElement, 'touchend', clearUserViewportInteraction)
-      addViewportListener(viewportElement, 'touchcancel', clearUserViewportInteraction)
+          markUserViewportInteraction(USER_SCROLL_DRAG_GRACE)
+        })
+        addViewportListener(window, 'pointerup', clearUserViewportInteraction)
+        addViewportListener(window, 'pointercancel', clearUserViewportInteraction)
+        addViewportListener(viewportElement, 'touchstart', () => markUserViewportInteraction(USER_SCROLL_DRAG_GRACE))
+        addViewportListener(viewportElement, 'touchend', clearUserViewportInteraction)
+        addViewportListener(viewportElement, 'touchcancel', clearUserViewportInteraction)
+      }
+
+      // Click-to-move-cursor inside CLI prompt lines (Antigravity, Claude Code, shells).
+      // Uses mousedown/mouseup (MouseEvent) rather than pointerup because Chromium sets
+      // PointerEvent.detail to 0, whereas MouseEvent.detail reliably distinguishes single clicks (1)
+      // from double/triple-click word/line selections (2/3).
+      if (screenElement) {
+        let downPos: { x: number; y: number; time: number; wasActive: boolean } | null = null
+        addViewportListener(screenElement, 'mousedown', (event) => {
+          if (!(event instanceof MouseEvent)) return
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+            downPos = null
+            return
+          }
+          downPos = {
+            x: event.clientX,
+            y: event.clientY,
+            time: Date.now(),
+            wasActive: isActiveRef.current
+          }
+        })
+        addViewportListener(screenElement, 'mouseup', (event) => {
+          if (!(event instanceof MouseEvent) || !downPos) return
+          const start = downPos
+          downPos = null
+          // Never move cursor when activating an inactive pane, dragging, slow-holding,
+          // or double/triple-clicking to select a word/line.
+          if (!start.wasActive || event.button !== 0 || event.detail !== 1) return
+          const dist = Math.hypot(event.clientX - start.x, event.clientY - start.y)
+          if (dist >= 4 || Date.now() - start.time >= 400) return
+
+          const clickX = event.clientX
+          const clickY = event.clientY
+          setTimeout(() => {
+            if (disposedRef.current || !terminalRef.current) return
+            const term = terminalRef.current
+            if (term.modes.mouseTrackingMode !== 'none') return
+            if (term.buffer.active.type === 'alternate') return
+            if (term.hasSelection()) return
+
+            const rect = screenElement.getBoundingClientRect()
+            if (rect.width <= 0 || rect.height <= 0 || term.cols <= 0 || term.rows <= 0) return
+
+            const col = Math.floor(((clickX - rect.left) / rect.width) * term.cols)
+            const row = Math.floor(((clickY - rect.top) / rect.height) * term.rows)
+            if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) return
+
+            const absRow = term.buffer.active.viewportY + row
+            const line = term.buffer.active.getLine(absRow)
+            if (!line || isClickableLinkAtColumn(line, col)) return
+
+            const seq = computePromptClickSequence(
+              term.buffer.active,
+              term.cols,
+              absRow,
+              col,
+              term.modes.applicationCursorKeysMode
+            )
+            if (!seq) return
+            followLiveOutput()
+            draftUndo.reset()
+            window.electron.terminal.write(terminalId, seq)
+          }, 0)
+        })
+      }
 
       viewportListenersRef.current = viewportListeners
     }
@@ -287,11 +364,6 @@ export function useTerminalInit(params: UseTerminalInitParams): UseTerminalInitR
     terminalRef.current = terminal
     fitAddonRef.current = fitAddon
     registerTerminalDebugHandle()
-
-    const draftUndo = createTerminalDraftUndo()
-    const recordPastedText = (payload: string) => {
-      draftUndo.recordInput(payload, { grouped: true })
-    }
 
     // ── Clipboard listeners ──────────────────────────────────────────────────
     attachClipboardListeners(terminal, recordPastedText)
@@ -372,6 +444,53 @@ export function useTerminalInit(params: UseTerminalInitParams): UseTerminalInitR
       if (e.type !== 'keydown') return true
 
       const activeBuffer = terminal.buffer.active as XTerm['buffer']['active'] & { type?: string }
+      // Delete selected text inside the active prompt when Backspace/Delete is pressed
+      if (
+        !e.isComposing &&
+        activeBuffer.type !== 'alternate' &&
+        terminal.modes.mouseTrackingMode === 'none' &&
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        terminal.hasSelection()
+      ) {
+        const selection = terminal.getSelectionPosition()
+        if (selection) {
+          const deleteSeq = computePromptSelectionDeleteSequence(
+            activeBuffer,
+            terminal.cols,
+            selection,
+            terminal.modes.applicationCursorKeysMode
+          )
+          if (deleteSeq) {
+            e.preventDefault()
+            terminal.clearSelection()
+            followLiveOutput()
+            draftUndo.reset()
+            window.electron.terminal.write(terminalId, deleteSeq)
+            return false
+          }
+        }
+      }
+
+      // macOS Cmd+Backspace: delete to start of prompt line (Ctrl+U)
+      if (
+        !e.isComposing &&
+        activeBuffer.type !== 'alternate' &&
+        e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === 'Backspace'
+      ) {
+        e.preventDefault()
+        followLiveOutput()
+        draftUndo.reset()
+        window.electron.terminal.write(terminalId, '\x15')
+        return false
+      }
+
       if (
         activeBuffer.type !== 'alternate' &&
         (e.ctrlKey || e.metaKey) &&
@@ -469,7 +588,6 @@ export function useTerminalInit(params: UseTerminalInitParams): UseTerminalInitR
       if (resizeTimer) clearTimeout(resizeTimer)
       resizeTimer = setTimeout(flushResize, 80)
     })
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- RefObject values are stable; listed for clarity
   }, [
     disposedRef,
     containerRef,

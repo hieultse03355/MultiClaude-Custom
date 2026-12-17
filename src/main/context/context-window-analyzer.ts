@@ -1,5 +1,4 @@
 import { EventEmitter } from 'events'
-import * as fs from 'fs'
 import type {
   ContextSnapshot,
   CategoryBucket,
@@ -25,6 +24,7 @@ export interface JsonlLineEvent {
   cwd?: string
   line: unknown
   filePath: string
+  agentType?: 'claude' | 'antigravity'
 }
 
 interface SessionState {
@@ -85,18 +85,24 @@ export class ContextWindowAnalyzer extends EventEmitter {
   private sessions: Map<string, SessionState> = new Map()
   private sweepTimer: NodeJS.Timeout | null = null
   private readonly mdReader: ClaudeMdReader
-  private readonly source: JsonlLineSource
+  private readonly sources: JsonlLineSource[] = []
   private readonly onLineBound: (ev: JsonlLineEvent) => void
 
   constructor(source: JsonlLineSource, mdReader: ClaudeMdReader = new ClaudeMdReader()) {
     super()
-    this.source = source
     this.mdReader = mdReader
     this.onLineBound = (ev: JsonlLineEvent) => this.handleLine(ev)
-    source.on('jsonlLine', this.onLineBound)
+    this.addSource(source)
     this.sweepTimer = setInterval(() => this.sweepStale(), SWEEP_INTERVAL_MS)
     // Don't block process exit on sweep timer
     this.sweepTimer.unref?.()
+  }
+
+  /** Subscribe to an additional JSONL line source (e.g. AntigravityLogWatcher). */
+  addSource(source: JsonlLineSource): void {
+    if (this.sources.includes(source)) return
+    this.sources.push(source)
+    source.on('jsonlLine', this.onLineBound)
   }
 
   getSnapshot(sessionId: string): ContextSnapshot | null {
@@ -108,7 +114,10 @@ export class ContextWindowAnalyzer extends EventEmitter {
   }
 
   destroy(): void {
-    this.source.off?.('jsonlLine', this.onLineBound)
+    for (const src of this.sources) {
+      src.off?.('jsonlLine', this.onLineBound)
+    }
+    this.sources.length = 0
     if (this.sweepTimer) clearInterval(this.sweepTimer)
     for (const s of this.sessions.values()) {
       if (s.debounceTimer) clearTimeout(s.debounceTimer)
@@ -126,7 +135,11 @@ export class ContextWindowAnalyzer extends EventEmitter {
       this.sessions.set(sessionId, state)
       // The watcher skips history written before app start; seed usage from it.
       const seeded = readLastUsage(ev.filePath)
-      if (seeded) applyUsage(state.snapshot, seeded)
+      if (seeded) {
+        applyUsage(state.snapshot, seeded)
+        state.snapshot.updatedAt = Date.now()
+        this.scheduleEmit(state)
+      }
       // Kick off async CLAUDE.md load on first line
       void this.loadClaudeMd(sessionId, cwd)
     }

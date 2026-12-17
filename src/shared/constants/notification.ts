@@ -70,6 +70,8 @@ export const ENHANCED_DETECTION_PATTERNS = {
 // Matches command binary name from terminal input (e.g. "codex", "codex --model gpt-4")
 export const AGENT_DETECTION_PATTERNS: Record<string, AgentType> = {
   'claude': 'claude',
+  'agy': 'antigravity',
+  'antigravity': 'antigravity',
   'codex': 'codex',
   'gemini': 'gemini',
   'aider': 'aider',
@@ -78,6 +80,7 @@ export const AGENT_DETECTION_PATTERNS: Record<string, AgentType> = {
 // Human-readable display names for each agent type
 export const AGENT_DISPLAY_NAMES: Record<AgentType, string> = {
   claude: 'Claude Code',
+  antigravity: 'Antigravity',
   codex: 'Codex CLI',
   gemini: 'Gemini CLI',
   aider: 'Aider',
@@ -86,16 +89,18 @@ export const AGENT_DISPLAY_NAMES: Record<AgentType, string> = {
 
 // Badge colors for terminal pane (CSS background-color)
 export const AGENT_BADGE_COLORS: Record<AgentType, string> = {
-  claude: '#a855f7',  // purple
-  codex: '#22c55e',   // green
-  gemini: '#3b82f6',  // blue
-  aider: '#f97316',   // orange
-  generic: '#6b7280', // gray
+  claude: '#a855f7',       // purple
+  antigravity: '#06b6d4',  // cyan
+  codex: '#22c55e',        // green
+  gemini: '#3b82f6',       // blue
+  aider: '#f97316',        // orange
+  generic: '#6b7280',      // gray
 }
 
 // Short badge text for terminal tab
 export const AGENT_BADGE_TEXT: Record<AgentType, string> = {
   claude: 'AI',
+  antigravity: 'AG',
   codex: 'CX',
   gemini: 'GM',
   aider: 'AD',

@@ -83,5 +83,10 @@ export function getGlobalShortcut(event: ShortcutEventLike): GlobalShortcut | nu
 }
 
 export function shouldBypassXtermShortcut(event: ShortcutEventLike): boolean {
-  return getGlobalShortcut(event) !== null
+  if (getGlobalShortcut(event) !== null) return true
+  // Pane-level Prompt Composer toggle (Cmd/Ctrl+Shift+E) must not leak ^E to PTY
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey) {
+    if (event.code === 'KeyE' || event.key.toLowerCase() === 'e') return true
+  }
+  return false
 }
